@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Build openGym images from an upstream release.
+#
+#   do/build                          pick a release interactively (gum)
+#   OPENGYM_RELEASE=v1.4.5 do/build   non-interactive
+#
+# Upstream is the git submodule at ./src, added on first run. The script checks out the chosen
+# release tag there and builds upstream's Dockerfiles unchanged. Images are tagged for
+# ghcr.io/axjab and are not pushed.
+set -euo pipefail
+
+UPSTREAM=https://github.com/DuarteSantos8/openGym.git
+REGISTRY=ghcr.io/axjab
+SUB=src
+
+die() { printf 'ABORT: %s\n' "$*" >&2; exit 1; }
+say() { printf '==> %s\n' "$*"; }
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+[ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$ROOT" ] || die "$ROOT is not a git repository (git init it first)"
+command -v docker >/dev/null || die "docker not found"
+
+# --- upstream submodule -------------------------------------------------------------------------
+if ! git config -f .gitmodules "submodule.$SUB.url" >/dev/null 2>&1; then
+  say "adding upstream as submodule $SUB/"
+  git submodule add --quiet "$UPSTREAM" "$SUB"
+else
+  git submodule update --quiet --init "$SUB"
+fi
+url=$(git config -f .gitmodules "submodule.$SUB.url")
+[ "$url" = "$UPSTREAM" ] || die "submodule $SUB points at $url, expected $UPSTREAM"
+[ -z "$(git -C "$SUB" status --porcelain)" ] || die "$SUB/ has local changes; upstream is built unchanged"
+git -C "$SUB" fetch --quiet --tags origin
+
+# --- release selection --------------------------------------------------------------------------
+releases=$(git -C "$SUB" tag --list 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+[ -n "$releases" ] || die "no release tags (vX.Y.Z) upstream"
+latest=$(head -n1 <<<"$releases")
+
+if [ -n "${OPENGYM_RELEASE:-}" ]; then
+  tag=$OPENGYM_RELEASE
+elif [ -t 0 ] && [ -t 1 ]; then
+  tag=$(head -n15 <<<"$releases" | gum choose --header "openGym release to build (latest first)") \
+    || die "no release selected"
+else
+  die "no terminal; set OPENGYM_RELEASE=<tag>"
+fi
+grep -qxF -- "$tag" <<<"$releases" || die "'$tag' is not a release; latest is $latest"
+
+version=${tag#v}
+api_img=$REGISTRY/opengym-api:$version
+web_img=$REGISTRY/opengym-web:$version
+
+echo
+echo "  release : $tag  ($(git -C "$SUB" log -1 --format='%h, %cs' "$tag"))"
+echo "  latest  : $latest"
+echo "  pinned  : $(git -C "$SUB" describe --tags --always)"
+echo "  build   : $api_img   (target coach)"
+echo "            $web_img"
+echo
+if [ -z "${OPENGYM_RELEASE:-}" ]; then
+  gum confirm "Build $tag?" || die "cancelled"
+fi
+
+# --- check out the release ----------------------------------------------------------------------
+git -C "$SUB" -c advice.detachedHead=false checkout --quiet "$tag"
+[ "$(git -C "$SUB" rev-parse HEAD)" = "$(git -C "$SUB" rev-parse "$tag^{commit}")" ] \
+  || die "checkout of $tag failed"
+
+# --- build --------------------------------------------------------------------------------------
+# Labels come from the release commit, not the clock, so rebuilding a release is repeatable.
+args=(--build-arg "VERSION=$version"
+      --build-arg "VCS_REF=$(git -C "$SUB" rev-parse --short HEAD)"
+      --build-arg "BUILD_DATE=$(git -C "$SUB" log -1 --format=%cI HEAD)")
+
+say "building $api_img"
+docker build --pull --target coach "${args[@]}" -t "$api_img" "$SUB/api"
+say "building $web_img"
+docker build --pull "${args[@]}" -f "$SUB/web/Dockerfile" -t "$web_img" "$SUB"
+
+say "built $api_img and $web_img (not pushed)"
+if ! git diff --quiet -- "$SUB" .gitmodules || ! git diff --cached --quiet -- "$SUB" .gitmodules; then
+  echo "    upstream pin changed; record it with:"
+  echo "    git add $SUB .gitmodules && git commit -m 'upstream: $tag'"
+fi
