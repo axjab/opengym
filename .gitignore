@@ -1,0 +1,7 @@
+# Deployment settings (may hold private values)
+.env
+env
+
+# Runtime state created by compose.yml when run from this directory
+data/
+coach/

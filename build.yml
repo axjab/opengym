@@ -1,0 +1,20 @@
+# Build override: only how each image in compose.yml is built from upstream (src/, pinned
+# submodule). Image names and tags live in compose.yml alone. Use both files together:
+#
+#   docker compose -f compose.yml -f build.yml build
+#   docker compose -f compose.yml -f build.yml push
+#
+# Contexts and Dockerfiles as in upstream's docker-compose.yml, rebased onto src/.
+services:
+  api:
+    build:
+      context: src/api
+      target: coach            # adds the Claude Agent SDK + Codex CLI
+  web:
+    build:
+      context: src
+      dockerfile: web/Dockerfile
+  mcp:
+    build:
+      context: src
+      dockerfile: mcp/Dockerfile

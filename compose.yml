@@ -1,0 +1,72 @@
+
+# Deploy file: images only, no build. Builds use `-f compose.yml -f build.yml` (see README).
+name: opengym
+
+# networks:
+  # caddy:
+    # external: true
+  # opengym: # create here
+
+services:
+  api:
+    image: ghcr.io/axjab/opengym-api:1.4.6
+    container_name: api
+    # networks:
+      # caddy:
+      # opengym:
+    restart: unless-stopped
+    env_file: .env  # in prod, will be injected from /etc
+    environment:
+      TRUST_PROXY: 1    # only reachable via web, which overwrites X-Forwarded-For
+    volumes:
+      - ./data:/data         # users, passkeys, per-user state, session secret — BACK THIS UP
+                             # (and uploads/: the photos and videos of custom exercises)
+      # Provider credential cache (Codex). A sibling of ./data on purpose: the documented backup
+      # is `tar czf … data/`, and a live refresh token must not end up inside it. Nothing here
+      # needs backing up — if you lose it, sign the provider in again.
+      - ./coach:/coach-auth
+
+  web:
+    image: ghcr.io/axjab/opengym-web:1.4.6
+    container_name: web
+    restart: unless-stopped
+    depends_on: [api]
+    ports:
+      - 127.0.0.1:8888:80   # remove and replace with caddy network later
+
+    # environment:
+      # - NGINX_PORT=${NGINX_PORT:-80}
+      # - BACKEND=${BACKEND:-api}
+      # - PORT=${PORT:-3000}
+      # Docker's embedded DNS. Only ever needs changing on a runtime that is not Docker.
+      # - RESOLVER=${RESOLVER:-127.0.0.11}
+      # Empty drops the CF-Connecting-IP header, so a direct client cannot forge the address
+      # the activity log records. Cloudflare users set CF_CONNECTING_IP='$http_cf_connecting_ip'
+      # in .env, single quotes included, or Compose expands it to an empty string.
+      # - CF_CONNECTING_IP=${CF_CONNECTING_IP:-}
+      # Subpath deployments behind a proxy that passes its prefix through ("/gym", no trailing
+      # slash). Empty serves the app at the site root, which is what it has always done; a proxy
+      # that strips the prefix needs nothing set (docs/SELF_HOSTING.md §5).
+      # - BASE_PATH=${BASE_PATH:-}
+      # The largest photo or video upload nginx passes to the API. Keep it above
+      # MEDIA_VIDEO_MAX_MB (100 by default), which the api service reads from .env.
+      # - MEDIA_UPLOAD_MAX=${MEDIA_UPLOAD_MAX:-112m}
+      # Where /mcp goes (docs/MCP_REMOTE.md). Resolved per request like /api, so a stack without
+      # the mcp service starts fine and /mcp answers that it is off.
+      # - MCP_BACKEND=${MCP_BACKEND:-mcp}
+      # - MCP_PORT=${MCP_PORT:-3100}
+
+  # Optional: MCP over HTTPS, so an AI assistant that cannot start a local process (a hosted one,
+  # a phone app) can use openGym's tools at https://xxx/mcp with a scoped token from
+  # Settings → API tokens.
+  # ref: docs/MCP_REMOTE.md.
+  mcp:
+    image: ghcr.io/axjab/opengym-mcp:1.4.6
+    container_name: mcp
+    restart: unless-stopped
+    depends_on: [api]
+    environment:
+      # - MCP_PORT=3100
+      # - OPENGYM_API_URL=http://localhost:3000
+      # The app's address, so a browser page from anywhere else is turned away (DNS rebinding).
+      - ORIGIN=${ORIGIN:-}
